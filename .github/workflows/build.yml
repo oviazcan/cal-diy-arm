@@ -71,4 +71,4 @@ jobs:
         run: |
           img=ghcr.io/${{ github.repository_owner }}/cal-diy:${{ steps.tag.outputs.short }}-arm64
           docker pull "$img"
-          ! docker run --rm --entrypoint sh "$img" -c 'find / -xdev -name ".env" -not -path "*/node_modules/*" 2>/dev/null | grep .'
+          ! docker run --rm --entrypoint sh "$img" -c 'find / -xdev -type f -name ".env" -not -path "*/node_modules/*" 2>/dev/null | grep .'
