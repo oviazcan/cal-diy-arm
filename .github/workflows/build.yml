@@ -1,0 +1,74 @@
+name: build-cal-diy-arm64
+
+# Compila calcom/cal.diy (MIT) para linux/arm64 en un runner ARM nativo y la publica en GHCR.
+# Upstream dejó de publicar imágenes después de v6.2.0. Sin secretos: las llaves se ponen en tiempo de ejecución.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "SHA de calcom/cal.diy a compilar"
+        required: true
+        default: "ae027bb70e694e2d2c44569f398d6cbcee0389b1"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Liberar disco
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Checkout de cal.diy en el SHA fijado
+        uses: actions/checkout@v4
+        with:
+          repository: calcom/cal.diy
+          ref: ${{ inputs.sha }}
+
+      - name: Aceptar NEXT_PUBLIC_DISABLE_SIGNUP en el build (se incrusta en el bundle)
+        run: |
+          sed -i 's/^ARG NEXT_PUBLIC_SINGLE_ORG_SLUG$/ARG NEXT_PUBLIC_SINGLE_ORG_SLUG\nARG NEXT_PUBLIC_DISABLE_SIGNUP/' Dockerfile
+          sed -i 's/^  ORGANIZATIONS_ENABLED=\$ORGANIZATIONS_ENABLED \\$/  ORGANIZATIONS_ENABLED=$ORGANIZATIONS_ENABLED \\\n  NEXT_PUBLIC_DISABLE_SIGNUP=$NEXT_PUBLIC_DISABLE_SIGNUP \\/' Dockerfile
+          grep -n "DISABLE_SIGNUP" Dockerfile
+          test "$(grep -c DISABLE_SIGNUP Dockerfile)" = 2
+
+      - name: Etiqueta
+        id: tag
+        run: echo "short=$(echo '${{ inputs.sha }}' | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compilar y publicar
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          push: true
+          provenance: false
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/cal-diy:${{ steps.tag.outputs.short }}-arm64
+          build-args: |
+            NEXT_PUBLIC_WEBAPP_URL=${{ vars.WEBAPP_URL }}
+            NEXT_PUBLIC_LICENSE_CONSENT=agree
+            NEXT_PUBLIC_DISABLE_SIGNUP=true
+            CALCOM_TELEMETRY_DISABLED=1
+            DATABASE_URL=postgresql://postgres:postgres@localhost:5432/calendso
+            MAX_OLD_SPACE_SIZE=6144
+
+      - name: Revisar que la imagen no traiga .env
+        run: |
+          img=ghcr.io/${{ github.repository_owner }}/cal-diy:${{ steps.tag.outputs.short }}-arm64
+          docker pull "$img"
+          ! docker run --rm --entrypoint sh "$img" -c 'find / -xdev -name ".env" -not -path "*/node_modules/*" 2>/dev/null | grep .'
